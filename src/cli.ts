@@ -1,12 +1,14 @@
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { count,key } from "./corpus/fields.js";
+import { policy } from "./corpus/records.js";
 import { load,publish,readJSON } from "./stream/files.js";
 import { issue,original,verify } from "./review/archive.js";
 import { collaboration } from "./review/collaboration.js";
 import { revisionRegister } from "./review/revisions.js";
 import { balances,cutEdges } from "./review/balance.js";
 import { compareIssues } from "./review/compare.js";
+import { audit,checkValue,confirm,prove,readGrant } from "./review/proof.js";
 import { explain,fieldFilter,inspect,preview,trace } from "./review/report.js";
 
 const schema = {
@@ -24,11 +26,16 @@ const schema = {
   field:{type:"string"},
   issuer:{type:"string"},
   institution:{type:"string"},
+  authorization:{type:"string"},
+  proof:{type:"string"},
+  check:{type:"string"},
+  scope:{type:"string"},
   examples:{type:"string",default:"3"},
   depth:{type:"string",default:"4"},
 } as const;
 type Opts=Partial<Record<keyof typeof schema,string>>;
-const commands=["preview","explain","route","field","issue","verify","original","compare","partners","balance","edges","revisions"];
+const commands=["preview","explain","route","field","issue","verify","original","compare","partners","balance",
+  "edges","revisions","grant","prove","audit","check"];
 
 function required(args: Opts,key: keyof Opts) {
   const value=args[key];
@@ -57,6 +64,17 @@ export async function run(args: string[]) {
     write(compareIssues(await saved(values,"prior"),await saved(values,"archive")));
     return 0;
   }
+  if (operation==="grant") {
+    const rules=policy(await readJSON(required(values,"policy")));
+    write({check:checkValue(readGrant(await readJSON(required(values,"authorization"))),rules)});
+    return 0;
+  }
+  if (operation==="check") {
+    const result=confirm(await readJSON(required(values,"proof")),required(values,"check"),
+      await readJSON(required(values,"scope")));
+    write(result);
+    return result.valid ? 0:3;
+  }
   const files=await load(required(values,"manifest"),decimal(values.width!,"width"));
   if (operation==="verify") {
     const verification=verify(await saved(values,"archive"),files);
@@ -68,8 +86,30 @@ export async function run(args: string[]) {
     write(exact);
     return exact.length ? 0:3;
   }
+  if (operation==="audit") {
+    const result=audit(await readJSON(required(values,"policy")),files,
+      await readJSON(required(values,"authorization")),await readJSON(required(values,"proof")));
+    write(result);
+    return result.verified ? 0:3;
+  }
 
   const rules=await readJSON(required(values,"policy"));
+  if (operation==="prove") {
+    const outcome=prove(rules,files,{
+      first:decimal(required(values,"first"),"first year"),
+      last:decimal(required(values,"last"),"last year"),
+    },decimal(required(values,"cutoff"),"knowledge cutoff"),
+      await readJSON(required(values,"authorization")),
+      values.prior ? await readJSON(values.prior):undefined);
+    if (outcome.proof) {
+      await publish(required(values,"out"),outcome.proof);
+      write({decision:outcome.decision,check:outcome.check,seal:outcome.proof.seal,
+        depth:outcome.proof.body.depth,minute:outcome.proof.body.minute});
+    } else {
+      write({decision:outcome.decision,check:outcome.check});
+    }
+    return outcome.proof ? 0:2;
+  }
   const view=inspect(rules,files,{
     first:decimal(required(values,"first"),"first year"),
     last:decimal(required(values,"last"),"last year"),

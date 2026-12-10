@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { sha } from "../src/stream/sequence.js";
@@ -8,6 +8,10 @@ import { files, fold, work } from "./sample.js";
 const data=await files();
 const cli=new URL("../src/cli.js",import.meta.url).pathname;
 const run=(...args:string[])=>JSON.parse(execFileSync(process.execPath,[cli,...args],{encoding:"utf8"}));
+const lax=(...args:string[])=>{
+  const result=spawnSync(process.execPath,[cli,...args],{encoding:"utf8"});
+  return {status:result.status,out:result.stdout ? JSON.parse(result.stdout):null};
+};
 const using=["--manifest",data.manifest];
 const options=[...using,"--policy",data.policy,"--first","2020","--last","2024"];
 const old=join(data.folder,"old.json");
@@ -41,8 +45,38 @@ try {
   assert.deepEqual(mixed.sources.filter((row:{source:string})=>row.source==="mixed")
     .map((row:{state:string})=>row.state),["incomplete","chosen"]);
   assert.equal(mixed.summary.workCount,5);
+  const grantPath=join(data.folder,"grant.json");
+  const scopePath=join(data.folder,"scope.json");
+  const proofPath=join(data.folder,"proof.json");
+  await writeFile(grantPath,JSON.stringify({panel:"Panel",issue:"Accept",fields:["Sky","Math"],
+    open:0,close:36,from:"A",to:"Older",depth:2,segments:["AC","CO"]}));
+  await writeFile(scopePath,JSON.stringify({fields:["Sky","Math"],open:0,close:36,
+    from:"A",to:"Older",depth:2}));
+  const approved=run("grant","--policy",data.policy,"--authorization",grantPath);
+  assert.match(approved.check,/^[0-9a-f]{64}$/);
+  const decision=run("prove",...options,"--cutoff","30","--authorization",grantPath,"--out",proofPath);
+  assert.equal(decision.decision,"issued");
+  assert.equal(decision.depth,2);
+  const disclosed=JSON.parse(await readFile(proofPath,"utf8"));
+  assert.deepEqual(Object.keys(disclosed.body.from),["id","version","field"]);
+  for (const banned of ["C","AC","CO","West","title","affiliations"]) {
+    assert.ok(!JSON.stringify(disclosed).includes('"'+banned+'"'),"leaked "+banned);
+  }
+  assert.equal(run("audit",...using,"--policy",data.policy,"--authorization",grantPath,
+    "--proof",proofPath).verified,true);
+  assert.equal(run("check","--proof",proofPath,"--check",approved.check,"--scope",scopePath).valid,true);
+  const swapped=lax("check","--proof",proofPath,"--check",second.checksum,"--scope",scopePath);
+  assert.equal(swapped.status,3);
+  assert.deepEqual(swapped.out,{valid:false,reason:"check"});
+  const retired=lax("prove",...options,"--cutoff","36","--authorization",grantPath,
+    "--prior",proofPath,"--out",join(data.folder,"second-proof.json"));
+  assert.equal(retired.status,2);
+  assert.equal(retired.out.decision,"withdrawn");
+  assert.equal(run("audit",...using,"--policy",data.policy,"--authorization",grantPath,
+    "--proof",proofPath).verified,true);
   console.log(JSON.stringify({first:first.issue,second:second.issue,verified:2,linkDelta:difference.linkDelta,
-    evidence:proof.location.file,salvaged:mixed.summary.workCount-preview.summary.workCount}));
+    evidence:proof.location.file,salvaged:mixed.summary.workCount-preview.summary.workCount,
+    proof:decision.decision,renewal:retired.out.decision}));
 } finally {
   await rm(data.folder,{recursive:true,force:true});
 }
