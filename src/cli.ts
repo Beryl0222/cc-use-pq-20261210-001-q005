@@ -8,6 +8,8 @@ import { revisionRegister } from "./review/revisions.js";
 import { balances,cutEdges } from "./review/balance.js";
 import { compareIssues } from "./review/compare.js";
 import { explain,fieldFilter,inspect,preview,trace } from "./review/report.js";
+import { readGrant } from "./review/grant.js";
+import { attestView,checkProof,issueAttestation,reapply,type Envelope } from "./review/attest.js";
 
 const schema = {
   policy:{type:"string"},
@@ -26,9 +28,12 @@ const schema = {
   institution:{type:"string"},
   examples:{type:"string",default:"3"},
   depth:{type:"string",default:"4"},
+  grant:{type:"string"},
+  expect:{type:"string"},
 } as const;
 type Opts=Partial<Record<keyof typeof schema,string>>;
-const commands=["preview","explain","route","field","issue","verify","original","compare","partners","balance","edges","revisions"];
+const commands=["preview","explain","route","field","issue","verify","original","compare",
+  "partners","balance","edges","revisions","attest","check"];
 
 function required(args: Opts,key: keyof Opts) {
   const value=args[key];
@@ -67,6 +72,26 @@ export async function run(args: string[]) {
     const exact=original(await saved(values,"archive"),files,required(values,"ref"));
     write(exact);
     return exact.length ? 0:3;
+  }
+  if (operation==="attest" || operation==="check") {
+    const grant=readGrant(await readJSON(required(values,"grant")));
+    const view=attestView(await readJSON(required(values,"policy")),files,grant.cutoff);
+    if (view.settings.ledger!==grant.ledger) throw new Error("grant ledger does not match the policy");
+    if (operation==="check") {
+      const result=checkProof(await saved(values,"archive"),view,grant,values.expect ?? null);
+      write(result);
+      if (!result.valid) return 3;
+      return result.decision==="unavailable" ? 2:0;
+    }
+    const prior=values.prior ? await saved(values,"prior") as Envelope:null;
+    const outcome=prior ?
+      reapply(view,grant,required(values,"name"),prior) :
+      {decision:null,envelope:issueAttestation(view,grant,required(values,"name"))};
+    await publish(required(values,"out"),outcome.envelope);
+    write({proof:outcome.envelope.body.proofId,decision:outcome.decision ??
+      outcome.envelope.body.decision,checksum:outcome.envelope.checksum});
+    if (outcome.decision==="revoked") return 3;
+    return outcome.envelope.body.decision==="unavailable" ? 2:0;
   }
 
   const rules=await readJSON(required(values,"policy"));
